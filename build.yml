@@ -1,0 +1,79 @@
+name: build-apk
+run-name: "APK: ${{ inputs.app_name }}"
+on:
+  workflow_dispatch:
+    inputs:
+      repo: {description: "owner/name", required: true}
+      app_name: {description: "App name", required: true}
+      app_id: {description: "e.g. com.me.app", required: true}
+permissions:
+  contents: read
+jobs:
+  build:   # runs project code: no signing secrets here
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          path: src
+          token: ${{ secrets.SOURCE_TOKEN || github.token }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 21}
+      - name: Build web project
+        working-directory: src
+        run: |
+          if [ -f package.json ]; then
+            if [ -f package-lock.json ]; then npm ci; else npm install; fi
+            npm run build --if-present
+          fi
+      - name: Wrap with Capacitor
+        env:
+          APP_NAME: ${{ inputs.app_name }}
+          APP_ID: ${{ inputs.app_id }}
+          RUN: ${{ github.run_number }}
+        run: |
+          echo "$APP_ID" | grep -Eq '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$' || { echo "Bad app id"; exit 1; }
+          WEB=""
+          for d in dist build out public .; do
+            if [ -f "src/$d/index.html" ]; then WEB="src/$d"; break; fi
+          done
+          [ -n "$WEB" ] || { echo "index.html not found"; exit 1; }
+          mkdir -p wrap/www
+          rsync -a --exclude .git --exclude node_modules --exclude '.env*' "$WEB/" wrap/www/
+          cd wrap
+          npm init -y >/dev/null
+          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          node -e 'require("fs").writeFileSync("capacitor.config.json",JSON.stringify({appId:process.env.APP_ID,appName:process.env.APP_NAME,webDir:"www"}))'
+          npx cap add android
+          sed -i "s/versionCode 1/versionCode $RUN/" android/app/build.gradle
+          cd android && ./gradlew assembleRelease --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned
+          path: wrap/android/app/build/outputs/apk/release/app-release-unsigned.apk
+
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: unsigned}
+      - name: Sign and release
+        env:
+          KEY_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+          APP_NAME: ${{ inputs.app_name }}
+          APP_ID: ${{ inputs.app_id }}
+        run: |
+          echo "$KEY_B64" | base64 -d > key.jks
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/zipalign" -p 4 app-release-unsigned.apk aligned.apk
+          "$BT/apksigner" sign --ks key.jks --ks-key-alias app --ks-pass env:PASS --key-pass env:PASS --out "$APP_ID.apk" aligned.apk
+          rm key.jks
+          gh release create "$APP_ID-$GITHUB_RUN_NUMBER" "$APP_ID.apk" --repo "$GITHUB_REPOSITORY" --title "$APP_NAME #$GITHUB_RUN_NUMBER"
