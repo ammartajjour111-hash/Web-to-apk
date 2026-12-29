@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>مصنع التطبيقات</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef3f1;--fg:#10261f;--box:#fff;--line:#a9bdb6;--go:#0b6b50}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1c18;--fg:#e4efeb;--box:#172a24;--line:#3b574d;--go:#2f9e7b}}
+body{background:var(--bg);color:var(--fg);font:1rem/1.7 system-ui,sans-serif;max-width:30rem;margin:auto;padding:1rem}
+label{display:block;margin-top:.8rem}
+input,button{box-sizing:border-box;width:100%;font:inherit;padding:.6rem;border-radius:.4rem;border:1px solid var(--line);background:var(--box);color:var(--fg)}
+button{margin-top:1rem;background:var(--go);border:0;color:#fff;font-weight:700}
+a{color:var(--go)}
+</style>
+<h1>مصنع التطبيقات</h1>
+<label>مستودع المصنع<input id="factory" dir="ltr" placeholder="user/app-factory"></label>
+<label>رمز GitHub<input id="token" type="password" dir="ltr"></label>
+<label>مستودع المشروع<input id="repo" dir="ltr" placeholder="user/project"></label>
+<label>اسم التطبيق<input id="app_name"></label>
+<label>معرّف التطبيق (ثابت لكل تطبيق)<input id="app_id" dir="ltr" placeholder="com.myname.project"></label>
+<button id="go">ابنِ التطبيق</button>
+<button id="list">اعرض التطبيقات الجاهزة</button>
+<p id="msg" role="status"></p>
+<ul id="apps"></ul>
+<script>
+const $=id=>document.getElementById(id);
+try{$('factory').value=localStorage.factory||''}catch(e){}
+try{$('token').value=sessionStorage.token||''}catch(e){}
+async function api(path,opt={}){
+  try{localStorage.factory=$('factory').value.trim();sessionStorage.token=$('token').value.trim()}catch(e){}
+  const r=await fetch(`https://api.github.com/repos/${$('factory').value.trim()}${path}`,{...opt,
+    headers:{Authorization:`Bearer ${$('token').value.trim()}`,Accept:'application/vnd.github+json'}});
+  if(!r.ok) throw new Error(`رفض GitHub الطلب (${r.status}). تحقق من الرمز وصلاحياته واسم المستودع.`);
+  return r.status===204?null:r.json();
+}
+$('go').onclick=async()=>{
+  const inputs={};
+  for(const k of ['repo','app_name','app_id']){
+    inputs[k]=$(k).value.trim();
+    if(!inputs[k]) return $('msg').textContent='املأ بيانات المشروع كلها.';
+  }
+  $('go').disabled=true;
+  try{
+    await api('/actions/workflows/build.yml/dispatches',{method:'POST',body:JSON.stringify({ref:'main',inputs})});
+    $('msg').textContent='بدأ البناء. بعد بضع دقائق اضغط «اعرض التطبيقات الجاهزة». إن لم يظهر فراجع تبويب Actions.';
+  }catch(e){$('msg').textContent=e.message}
+  $('go').disabled=false;
+};
+$('list').onclick=async()=>{
+  try{
+    const rel=await api('/releases');
+    $('apps').replaceChildren(...rel.flatMap(x=>x.assets.map(a=>{
+      const li=document.createElement('li'),l=document.createElement('a');
+      l.href=a.browser_download_url;l.textContent=x.name;li.append(l);return li;
+    })));
+    $('msg').textContent=rel.length?'':'لا توجد تطبيقات بعد.';
+  }catch(e){$('msg').textContent=e.message}
+};
+</script>
+</html>
